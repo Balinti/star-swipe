@@ -1,0 +1,1117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Star Swipe - Free HTML5 Game</title>
+  <meta name="description" content="Play Star Swipe - Swipe to dodge waves of multiplying alien mines in a colorful space minefield.">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#0a0a1a">
+
+  <!-- Open Graph -->
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Star Swipe - Free HTML5 Game">
+  <meta property="og:description" content="Play Star Swipe - Swipe to dodge waves of multiplying alien mines in a colorful space minefield.">
+  <meta property="og:url" content="https://balinti.github.io/star-swipe/">
+  <meta property="og:image" content="https://balinti.github.io/star-swipe/og.png">
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Star Swipe - Free HTML5 Game">
+  <meta name="twitter:description" content="Play Star Swipe - Swipe to dodge waves of multiplying alien mines in a colorful space minefield.">
+  <meta name="twitter:image" content="https://balinti.github.io/star-swipe/og.png">
+
+  <!-- AdSense -->
+  <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4099346100621490" crossorigin="anonymous"></script>
+
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%;
+      background: #04040f;
+      display: flex; align-items: center; justify-content: center;
+      overflow: hidden; font-family: 'Segoe UI', system-ui, sans-serif;
+    }
+    #game-wrap {
+      position: relative;
+      width: 420px; height: 750px;
+      max-width: 100vw; max-height: 100vh;
+    }
+    canvas {
+      display: block;
+      width: 100%; height: 100%;
+      touch-action: manipulation;
+      cursor: pointer;
+    }
+    #seo-text {
+      position: absolute;
+      left: -9999px; top: -9999px;
+      width: 1px; height: 1px;
+      overflow: hidden;
+    }
+  </style>
+</head>
+<body>
+<div id="game-wrap">
+  <canvas id="c"></canvas>
+  <div id="seo-text">
+    Star Swipe: Orbit Hop is a free hyper-casual HTML5 game playable in any modern browser with no downloads required.
+    Your spacecraft is locked to a circular orbit around a glowing star. Tap, click, or press Space or Enter to instantly
+    hop your ship to the next orbit ring outward. When you reach the outermost ring, the next hop wraps back to the
+    innermost ring, keeping you cycling through all available orbit lanes.
+
+    Alien mines travel along the orbit rings toward your ship. Avoid them by hopping to a different ring at the right moment.
+    A rotating neon Pulse Line sweeps around the star on a steady beat. When the pulse crosses a mine, that mine splits
+    into two smaller mines on adjacent rings, increasing the danger. Watch for the pre-split warning glow on mines that
+    are about to be hit by the pulse.
+
+    Score points continuously just by surviving. Earn bonus points for near-misses where a mine passes close to your ship,
+    and earn Perfect Hop bonuses by hopping exactly on the beat. Build up a beat chain multiplier by landing consecutive
+    perfect hops.
+
+    Difficulty increases over time: more orbit rings appear, mines move faster, the pulse fires more frequently, and mine
+    splitting becomes more complex. The game is fair and readable — every threat is clearly telegraphed before it becomes
+    dangerous. Share your best score with friends using the built-in share button on the game-over screen.
+    Controls: Tap screen, click mouse, or press Space / Enter to hop between orbit rings.
+  </div>
+</div>
+
+<script>
+(function() {
+'use strict';
+
+// ─── Canvas / DPR setup ────────────────────────────────────────────────────
+const wrap = document.getElementById('game-wrap');
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+let W = 420, H = 750;
+let dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+function resizeCanvas() {
+  const rect = wrap.getBoundingClientRect();
+  W = rect.width;
+  H = rect.height;
+  dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = W * dpr;
+  canvas.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+resizeCanvas();
+window.addEventListener('resize', resizeCanvas);
+
+// ─── Constants / Tuning ────────────────────────────────────────────────────
+const LS_KEY = 'orbitHopBest';
+const TAU = Math.PI * 2;
+const CX = () => W / 2;
+const CY = () => H / 2 - 30;
+
+// Ring geometry
+const RING_GAP = 52;
+const RING_BASE_R = 70;
+const ringR = (i) => RING_BASE_R + i * RING_GAP;
+
+// Player
+const PLAYER_SIZE = 11;
+const HOP_DURATION = 0.10; // seconds
+
+// Mine
+const MINE_SIZE = 10;
+const MINE_CAP = 18;
+const NEAR_MISS_MARGIN = 32; // px angle distance on ring
+
+// Pulse
+const PULSE_ARC = 0.18; // radians arc width
+const PULSE_SPEED_BASE = TAU / 2.2; // radians/sec at start
+const SPLIT_GLOW_AHEAD = 0.45; // seconds before pulse arrives, show glow
+
+// Particles
+const PARTICLE_CAP = 120;
+
+// Difficulty breakpoints (seconds)
+const D = {
+  t1: 10, t2: 25, t3: 45, t4: 75,
+  // ring counts
+  rings: (t) => t < D.t3 ? (t < D.t1 ? 3 : 3) : (t < D.t4 ? 4 : 5),
+  // mine speed (angular rad/s)
+  mineSpeed: (t) => {
+    if (t < D.t1) return 0.55;
+    if (t < D.t2) return 0.65;
+    if (t < D.t3) return 0.80 + (t - D.t2) * 0.003;
+    if (t < D.t4) return 0.95 + (t - D.t3) * 0.002;
+    return 1.1 + Math.min((t - D.t4) * 0.001, 0.15);
+  },
+  // pulse interval
+  pulseInterval: (t) => {
+    if (t < D.t1) return 2.2;
+    if (t < D.t2) return 2.0;
+    if (t < D.t3) return 1.7;
+    if (t < D.t4) return 1.4;
+    return 1.2;
+  },
+  // splits enabled
+  splitsOn: (t) => t >= D.t1,
+  // max splits per mine life
+  maxSplits: (t) => t < D.t4 ? 1 : 2,
+  // spawn interval
+  spawnInterval: (t) => {
+    if (t < D.t1) return 3.5;
+    if (t < D.t2) return 3.0;
+    if (t < D.t3) return 2.3;
+    if (t < D.t4) return 1.8;
+    return 1.4;
+  },
+  // fast mine chance
+  fastChance: (t) => t < D.t3 ? 0 : 0.2,
+};
+
+// ─── State ─────────────────────────────────────────────────────────────────
+let state = 'start'; // 'start' | 'playing' | 'gameover'
+let best = parseInt(localStorage.getItem(LS_KEY)) || 0;
+
+// Game vars
+let score, elapsed, ringCount;
+let player, mines, particles, stars;
+let pulseAngle, pulseTimer, pulseInterval;
+let spawnTimer, spawnInterval;
+let shake, shakeDur;
+let hitStop, hitStopDur;
+let beatChain, perfectStreak;
+let colorHue;
+let nearMissCount, perfectCount;
+let deathBurst;
+let tips;
+
+// Player struct
+function makePlayer() {
+  return {
+    ring: 0,           // current ring index
+    angle: -Math.PI/2, // angular position (top)
+    hopT: -1,          // hop animation timer (-1 = idle)
+    fromRing: 0,
+    toRing: 0,
+    afterimages: [],   // [{ring,angle,alpha}]
+  };
+}
+
+// Mine struct
+function makeMine(ring, angle, fast, splitCount) {
+  return {
+    ring,
+    angle,
+    fast: fast || false,
+    splitCount: splitCount || 0,
+    hue: fast ? 30 : (200 + ring * 40),
+    alive: true,
+    passed: false,    // passed player without hit (for near-miss)
+    nearMissDone: false,
+    preGlow: 0,       // 0-1 glow amount
+    id: Math.random(),
+  };
+}
+
+function makeStar() {
+  return {
+    x: Math.random(),
+    y: Math.random(),
+    r: Math.random() * 1.2 + 0.3,
+    alpha: Math.random() * 0.6 + 0.2,
+    twinkle: Math.random() * TAU,
+    twinkleSpeed: (Math.random() * 0.5 + 0.3),
+  };
+}
+
+function makeParticle(x, y, vx, vy, hue, life, size) {
+  return { x, y, vx, vy, hue, life, maxLife: life, size: size || 3, alive: true };
+}
+
+function initGame() {
+  score = 0;
+  elapsed = 0;
+  ringCount = 3;
+  player = makePlayer();
+  mines = [];
+  particles = [];
+  if (!stars || stars.length === 0) {
+    stars = Array.from({length: 70}, makeStar);
+  }
+  pulseAngle = 0;
+  pulseTimer = 0;
+  pulseInterval = D.pulseInterval(0);
+  spawnTimer = 0;
+  spawnInterval = D.spawnInterval(0);
+  shake = 0;
+  shakeDur = 0;
+  hitStop = 0;
+  hitStopDur = 0;
+  beatChain = 0;
+  perfectStreak = 0;
+  colorHue = 200;
+  nearMissCount = 0;
+  perfectCount = 0;
+  deathBurst = false;
+
+  // Seed first mine approaching fast
+  const firstMine = makeMine(0, player.angle + Math.PI * 0.8, false, 0);
+  mines.push(firstMine);
+
+  tips = [
+    "Tip: Hop on the beat for Perfect bonuses!",
+    "Tip: Near-misses score bonus points.",
+    "Tip: Watch the pre-split glow on mines!",
+    "Tip: Beat chain multiplier stacks fast.",
+    "Tip: Outer rings = more danger, more style.",
+  ];
+}
+
+// ─── Input ─────────────────────────────────────────────────────────────────
+function handleInput() {
+  if (state === 'start') {
+    state = 'playing';
+    initGame();
+    return;
+  }
+  if (state === 'gameover') {
+    state = 'playing';
+    initGame();
+    return;
+  }
+  if (state === 'playing') {
+    doHop();
+  }
+}
+
+canvas.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  handleInput();
+}, { passive: false });
+
+document.addEventListener('keydown', (e) => {
+  if (e.code === 'Space' || e.code === 'Enter') {
+    e.preventDefault();
+    handleInput();
+  }
+});
+
+// ─── Hop logic ─────────────────────────────────────────────────────────────
+function doHop() {
+  if (player.hopT >= 0) return; // mid-hop, ignore
+  const fromRing = player.ring;
+  const toRing = (player.ring + 1) % ringCount;
+
+  // Push afterimage
+  player.afterimages.unshift({ ring: fromRing, angle: player.angle, alpha: 0.5 });
+  if (player.afterimages.length > 3) player.afterimages.pop();
+
+  player.fromRing = fromRing;
+  player.toRing = toRing;
+  player.hopT = 0;
+
+  // Check perfect hop (within ±0.15s of pulse beat)
+  const beatPhase = pulseTimer / pulseInterval;
+  const nearBeat = beatPhase > 0.88 || beatPhase < 0.12;
+  if (nearBeat) {
+    beatChain++;
+    perfectStreak++;
+    perfectCount++;
+    const bonus = 50 + beatChain * 20;
+    score += bonus;
+    spawnParticleText('+' + bonus + ' PERFECT!', player.angle, player.ring, '#0ff');
+    addParticles(playerX(fromRing, player.angle), playerY(fromRing, player.angle), '#0ff', 8);
+    doShake(2, 0.12);
+  } else {
+    beatChain = 0;
+  }
+}
+
+// ─── Geometry helpers ──────────────────────────────────────────────────────
+function playerX(ring, angle) { return CX() + Math.cos(angle) * ringR(ring); }
+function playerY(ring, angle) { return CY() + Math.sin(angle) * ringR(ring); }
+function mineX(m) { return CX() + Math.cos(m.angle) * ringR(m.ring); }
+function mineY(m) { return CY() + Math.sin(m.angle) * ringR(m.ring); }
+
+function angleDiff(a, b) {
+  let d = ((b - a) % TAU + TAU) % TAU;
+  if (d > Math.PI) d -= TAU;
+  return d;
+}
+
+// ─── Shake / Hitstop ───────────────────────────────────────────────────────
+function doShake(mag, dur) {
+  shake = Math.max(shake, mag);
+  shakeDur = Math.max(shakeDur, dur);
+}
+function doHitStop(dur) {
+  hitStop = dur;
+  hitStopDur = dur;
+}
+
+// ─── Particles ─────────────────────────────────────────────────────────────
+function addParticles(x, y, hue, count, speed, size) {
+  for (let i = 0; i < count && particles.length < PARTICLE_CAP; i++) {
+    const ang = Math.random() * TAU;
+    const sp = (speed || 80) * (0.5 + Math.random() * 0.8);
+    particles.push(makeParticle(x, y, Math.cos(ang)*sp, Math.sin(ang)*sp, hue, 0.5 + Math.random()*0.4, size || 3));
+  }
+}
+
+function spawnParticleText() { /* visual only, skip for perf */ }
+
+// ─── Spawning ──────────────────────────────────────────────────────────────
+function spawnMine() {
+  if (mines.length >= MINE_CAP) {
+    // remove oldest
+    mines.shift();
+  }
+  const ring = Math.floor(Math.random() * ringCount);
+  // Spawn on opposite side from player
+  const spawnAngle = player.angle + Math.PI + (Math.random() - 0.5) * 1.2;
+  const fast = Math.random() < D.fastChance(elapsed);
+  mines.push(makeMine(ring, spawnAngle, fast, 0));
+}
+
+// ─── Pulse split ───────────────────────────────────────────────────────────
+function doSplit(mine) {
+  if (!D.splitsOn(elapsed)) return;
+  if (mine.splitCount >= D.maxSplits(elapsed)) return;
+  if (mines.length >= MINE_CAP) {
+    // remove oldest non-splitting mine
+    const idx = mines.findIndex(m => m !== mine && m.splitCount === 0);
+    if (idx !== -1) mines.splice(idx, 1);
+    else return;
+  }
+  // Create child on adjacent ring
+  const childRing = Math.max(0, Math.min(ringCount - 1, mine.ring + (Math.random() < 0.5 ? 1 : -1)));
+  const childAngle = mine.angle + (Math.random() < 0.5 ? 0.15 : -0.15);
+  const child = makeMine(childRing, childAngle, false, mine.splitCount + 1);
+  child.hue = mine.hue;
+  mines.push(child);
+  mine.splitCount++;
+
+  // Flash particles at split point
+  addParticles(mineX(mine), mineY(mine), mine.hue.toString(), 6, 60, 2);
+}
+
+// ─── Collision ─────────────────────────────────────────────────────────────
+function checkCollision(px, py) {
+  for (const m of mines) {
+    if (!m.alive) continue;
+    const dx = mineX(m) - px;
+    const dy = mineY(m) - py;
+    if (dx*dx + dy*dy < (PLAYER_SIZE + MINE_SIZE) * (PLAYER_SIZE + MINE_SIZE) * 0.7) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// ─── Death ─────────────────────────────────────────────────────────────────
+function killPlayer() {
+  const px = playerX(player.ring, player.angle);
+  const py = playerY(player.ring, player.angle);
+  for (let i = 0; i < 40 && particles.length < PARTICLE_CAP; i++) {
+    const ang = Math.random() * TAU;
+    const sp = 40 + Math.random() * 160;
+    const hues = ['#f55', '#fa0', '#ff0', '#f0f', '#0ff'];
+    particles.push(makeParticle(px, py,
+      Math.cos(ang)*sp, Math.sin(ang)*sp,
+      hues[Math.floor(Math.random()*hues.length)],
+      0.8 + Math.random() * 0.6, 4));
+  }
+  doShake(9, 0.45);
+  doHitStop(0.30);
+  if (score > best) {
+    best = score;
+    localStorage.setItem(LS_KEY, best);
+  }
+  deathBurst = true;
+  setTimeout(() => {
+    state = 'gameover';
+    deathBurst = false;
+  }, 350);
+}
+
+// ─── Main update ───────────────────────────────────────────────────────────
+let lastTime = 0;
+function update(ts) {
+  const dt = Math.min((ts - lastTime) / 1000, 0.033);
+  lastTime = ts;
+
+  if (state !== 'playing') {
+    render(dt);
+    requestAnimationFrame(update);
+    return;
+  }
+
+  // Hitstop
+  if (hitStop > 0) {
+    hitStop -= dt;
+    render(dt);
+    requestAnimationFrame(update);
+    return;
+  }
+
+  elapsed += dt;
+  score += dt * 10; // survival ticks
+
+  // Update ring count
+  const newRingCount = D.rings(elapsed);
+  if (newRingCount !== ringCount) {
+    ringCount = newRingCount;
+    if (player.ring >= ringCount) player.ring = ringCount - 1;
+  }
+
+  colorHue = (colorHue + dt * 15) % 360;
+
+  // Shake decay
+  if (shakeDur > 0) {
+    shakeDur -= dt;
+    if (shakeDur <= 0) { shake = 0; shakeDur = 0; }
+    else shake *= 0.88;
+  }
+
+  // Player hop animation
+  if (player.hopT >= 0) {
+    player.hopT += dt / HOP_DURATION;
+    if (player.hopT >= 1) {
+      player.ring = player.toRing;
+      player.hopT = -1;
+    }
+  }
+
+  // Afterimage decay
+  for (const ai of player.afterimages) ai.alpha -= dt * 3;
+  player.afterimages = player.afterimages.filter(ai => ai.alpha > 0);
+
+  // Pulse update
+  pulseTimer += dt;
+  pulseInterval = D.pulseInterval(elapsed);
+  pulseAngle += D.pulseInterval(elapsed) > 0
+    ? (TAU / pulseInterval) * dt
+    : TAU * dt / 2.0;
+  pulseAngle = pulseAngle % TAU;
+
+  if (pulseTimer >= pulseInterval) {
+    pulseTimer = 0;
+    // split mines near pulse
+    for (const m of mines) {
+      if (!m.alive) continue;
+      const diff = Math.abs(angleDiff(m.angle, pulseAngle));
+      if (diff < PULSE_ARC + 0.1) {
+        doSplit(m);
+      }
+    }
+  }
+
+  // Spawn
+  spawnTimer += dt;
+  spawnInterval = D.spawnInterval(elapsed);
+  if (spawnTimer >= spawnInterval) {
+    spawnTimer = 0;
+    spawnMine();
+  }
+
+  // Update mines
+  const mineSpeed = D.mineSpeed(elapsed);
+  for (const m of mines) {
+    if (!m.alive) continue;
+    const speed = m.fast ? mineSpeed * 1.7 : mineSpeed;
+    // Move toward player angle
+    const diff = angleDiff(m.angle, player.angle);
+    const dir = diff > 0 ? 1 : -1;
+    m.angle += dir * speed * dt;
+    m.angle = m.angle % TAU;
+
+    // Pre-split glow: check if pulse will hit mine within SPLIT_GLOW_AHEAD seconds
+    if (D.splitsOn(elapsed) && m.splitCount < D.maxSplits(elapsed)) {
+      const timeToNextPulse = pulseInterval - pulseTimer;
+      const pulseTravel = timeToNextPulse * (TAU / pulseInterval);
+      const futureAngle = (pulseAngle + pulseTravel) % TAU;
+      const distToFuture = Math.abs(angleDiff(m.angle, futureAngle));
+      m.preGlow = timeToNextPulse < SPLIT_GLOW_AHEAD && distToFuture < PULSE_ARC + 0.2
+        ? 1 - timeToNextPulse / SPLIT_GLOW_AHEAD
+        : Math.max(0, m.preGlow - dt * 3);
+    } else {
+      m.preGlow = 0;
+    }
+  }
+
+  // Collision check
+  const hopT = player.hopT;
+  const curRing = hopT >= 0
+    ? player.fromRing + (player.toRing - player.fromRing) * hopT
+    : player.ring;
+  const px = playerX(curRing, player.angle);
+  const py = playerY(curRing, player.angle);
+
+  if (checkCollision(px, py)) {
+    killPlayer();
+    render(dt);
+    requestAnimationFrame(update);
+    return;
+  }
+
+  // Near-miss check
+  for (const m of mines) {
+    if (!m.alive || m.nearMissDone) continue;
+    if (m.ring === (hopT >= 0 ? Math.round(curRing) : player.ring)) {
+      const angDist = Math.abs(angleDiff(m.angle, player.angle)) * ringR(m.ring);
+      if (angDist < NEAR_MISS_MARGIN && angDist > (PLAYER_SIZE + MINE_SIZE) * 0.8) {
+        m.nearMissDone = true;
+        nearMissCount++;
+        const bonus = 25;
+        score += bonus;
+        addParticles(mineX(m), mineY(m), '#fa0', 4, 50, 2);
+        doShake(1.5, 0.10);
+      }
+    }
+  }
+
+  // Update particles
+  for (const p of particles) {
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vx *= 0.92;
+    p.vy *= 0.92;
+    p.life -= dt;
+    if (p.life <= 0) p.alive = false;
+  }
+  if (particles.length > PARTICLE_CAP) {
+    particles = particles.filter(p => p.alive);
+  }
+
+  // Stars twinkle
+  for (const s of stars) {
+    s.twinkle += s.twinkleSpeed * dt;
+  }
+
+  render(dt);
+  requestAnimationFrame(update);
+}
+
+// ─── Rendering ─────────────────────────────────────────────────────────────
+function render(dt) {
+  ctx.save();
+
+  // Screen shake
+  if (shake > 0.1) {
+    const sx = (Math.random() - 0.5) * shake * 2;
+    const sy = (Math.random() - 0.5) * shake * 2;
+    ctx.translate(sx, sy);
+  }
+
+  // Background
+  const bg = ctx.createRadialGradient(CX(), CY(), 0, CX(), CY(), Math.max(W, H) * 0.7);
+  bg.addColorStop(0, '#0c0c22');
+  bg.addColorStop(1, '#04040f');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // Stars
+  for (const s of stars) {
+    const tw = 0.5 + 0.5 * Math.sin(s.twinkle);
+    ctx.globalAlpha = s.alpha * tw;
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(s.x * W, s.y * H, s.r, 0, TAU);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  if (state === 'start') { drawStart(); }
+  else if (state === 'playing' || deathBurst) { drawGame(); }
+  else if (state === 'gameover') { drawGameOver(); }
+
+  ctx.restore();
+}
+
+function drawStart() {
+  const cx = CX(), cy = CY();
+
+  // Draw some rings for decoration
+  for (let i = 0; i < 3; i++) {
+    const r = ringR(i);
+    ctx.strokeStyle = `hsla(${200 + i*40},80%,60%,0.2)`;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, TAU);
+    ctx.stroke();
+  }
+
+  // Central star
+  drawStar(cx, cy, 200);
+
+  // Title
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 42px system-ui, sans-serif';
+  ctx.fillText('STAR SWIPE', cx, cy - 130);
+
+  ctx.font = '18px system-ui, sans-serif';
+  ctx.fillStyle = '#8af';
+  ctx.fillText('ORBIT HOP', cx, cy - 105);
+
+  // Pulsing tap prompt
+  const pulse = 0.7 + 0.3 * Math.sin(Date.now() / 400);
+  ctx.globalAlpha = pulse;
+  ctx.fillStyle = '#0ff';
+  ctx.font = 'bold 20px system-ui, sans-serif';
+  ctx.fillText('TAP TO START', cx, cy + 160);
+  ctx.globalAlpha = 1;
+
+  // Instructions
+  ctx.fillStyle = '#678';
+  ctx.font = '14px system-ui, sans-serif';
+  ctx.fillText('Tap / Space / Enter to hop orbits', cx, cy + 195);
+  ctx.fillText('Dodge mines · Ride the pulse', cx, cy + 218);
+
+  if (best > 0) {
+    ctx.fillStyle = '#fa0';
+    ctx.font = 'bold 15px system-ui, sans-serif';
+    ctx.fillText('Best: ' + Math.floor(best), cx, cy + 255);
+  }
+}
+
+function drawGame() {
+  const cx = CX(), cy = CY();
+
+  // Rings
+  for (let i = 0; i < ringCount; i++) {
+    const r = ringR(i);
+    ctx.strokeStyle = `hsla(${200 + i*40},70%,55%,0.22)`;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, TAU);
+    ctx.stroke();
+    // Ring label dots
+    for (let d = 0; d < 8; d++) {
+      const a = (d / 8) * TAU;
+      const dx = cx + Math.cos(a) * r;
+      const dy = cy + Math.sin(a) * r;
+      ctx.fillStyle = `hsla(${200 + i*40},70%,65%,0.18)`;
+      ctx.beginPath();
+      ctx.arc(dx, dy, 2, 0, TAU);
+      ctx.fill();
+    }
+  }
+
+  // Central star
+  drawStar(cx, cy, colorHue);
+
+  // Pulse line
+  drawPulse(cx, cy);
+
+  // Particles
+  for (const p of particles) {
+    if (!p.alive && p.life <= 0) continue;
+    const a = Math.max(0, p.life / p.maxLife);
+    ctx.globalAlpha = a * 0.9;
+    ctx.fillStyle = typeof p.hue === 'string' ? p.hue : `hsl(${p.hue},90%,65%)`;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size * a, 0, TAU);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // Mines
+  for (const m of mines) {
+    if (!m.alive) continue;
+    drawMine(m, cx, cy);
+  }
+
+  // Player afterimages
+  for (const ai of player.afterimages) {
+    const ax = playerX(ai.ring, ai.angle);
+    const ay = playerY(ai.ring, ai.angle);
+    ctx.globalAlpha = ai.alpha * 0.6;
+    ctx.fillStyle = '#0ff';
+    drawShip(ax, ay, ai.angle + Math.PI/2, PLAYER_SIZE * 0.8);
+    ctx.globalAlpha = 1;
+  }
+
+  // Player
+  drawPlayer(cx, cy);
+
+  // HUD
+  drawHUD();
+}
+
+function drawStar(cx, cy, hue) {
+  // Core
+  const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, 28);
+  grad.addColorStop(0, `hsl(${hue},100%,95%)`);
+  grad.addColorStop(0.3, `hsl(${hue},100%,70%)`);
+  grad.addColorStop(0.7, `hsl(${hue},80%,45%)`);
+  grad.addColorStop(1, `hsla(${hue},80%,30%,0)`);
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 28, 0, TAU);
+  ctx.fill();
+
+  // Corona layers (fake glow)
+  for (let layer = 0; layer < 3; layer++) {
+    const r = 30 + layer * 12;
+    const a = [0.12, 0.07, 0.03][layer];
+    ctx.strokeStyle = `hsla(${hue},100%,80%,${a})`;
+    ctx.lineWidth = 8 - layer * 2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, TAU);
+    ctx.stroke();
+  }
+}
+
+function drawPulse(cx, cy) {
+  const maxR = ringR(ringCount - 1) + 20;
+  const minR = RING_BASE_R - 15;
+
+  // Draw pulse arc across all rings
+  for (let layer = 0; layer < 4; layer++) {
+    const alpha = [0.6, 0.35, 0.18, 0.08][layer];
+    const width = [3, 5, 9, 15][layer];
+    ctx.strokeStyle = `hsla(120,100%,70%,${alpha})`;
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.arc(cx, cy, (minR + maxR) / 2, pulseAngle - PULSE_ARC / 2, pulseAngle + PULSE_ARC / 2);
+    ctx.stroke();
+  }
+
+  // Individual ring highlight
+  for (let i = 0; i < ringCount; i++) {
+    const r = ringR(i);
+    ctx.strokeStyle = 'hsla(120,100%,80%,0.5)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, pulseAngle - PULSE_ARC * 0.5, pulseAngle + PULSE_ARC * 0.5);
+    ctx.stroke();
+  }
+}
+
+function drawMine(m, cx, cy) {
+  const x = mineX(m), y = mineY(m);
+  const h = m.hue;
+
+  // Pre-split warning glow
+  if (m.preGlow > 0) {
+    for (let layer = 0; layer < 3; layer++) {
+      const r = MINE_SIZE + 4 + layer * 5;
+      const a = m.preGlow * [0.5, 0.3, 0.15][layer];
+      ctx.strokeStyle = `hsla(60,100%,70%,${a})`;
+      ctx.lineWidth = 3 - layer;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, TAU);
+      ctx.stroke();
+    }
+  }
+
+  // Mine body
+  const grad = ctx.createRadialGradient(x - 2, y - 2, 0, x, y, MINE_SIZE);
+  grad.addColorStop(0, `hsl(${h},100%,80%)`);
+  grad.addColorStop(0.5, `hsl(${h},90%,55%)`);
+  grad.addColorStop(1, `hsl(${h},80%,35%)`);
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(x, y, MINE_SIZE, 0, TAU);
+  ctx.fill();
+
+  // Spikes (4 short lines)
+  ctx.strokeStyle = `hsl(${h},100%,75%)`;
+  ctx.lineWidth = 1.5;
+  for (let s = 0; s < 4; s++) {
+    const a = (s / 4) * TAU;
+    ctx.beginPath();
+    ctx.moveTo(x + Math.cos(a) * MINE_SIZE, y + Math.sin(a) * MINE_SIZE);
+    ctx.lineTo(x + Math.cos(a) * (MINE_SIZE + 5), y + Math.sin(a) * (MINE_SIZE + 5));
+    ctx.stroke();
+  }
+
+  // Fast mine indicator
+  if (m.fast) {
+    ctx.strokeStyle = 'rgba(255,200,50,0.8)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(x, y, MINE_SIZE + 3, 0, TAU);
+    ctx.stroke();
+  }
+}
+
+function drawPlayer(cx, cy) {
+  let ring = player.ring;
+  let hopOffset = 0; // squash/stretch
+  if (player.hopT >= 0) {
+    const t = player.hopT;
+    ring = player.fromRing + (player.toRing - player.fromRing) * easeInOut(t);
+    // Squash at start, stretch in mid, normalize at end
+    hopOffset = Math.sin(t * Math.PI) * 0.4;
+  }
+
+  const px = playerX(ring, player.angle);
+  const py = playerY(ring, player.angle);
+
+  // Facing direction = tangent of orbit
+  const facingAngle = player.angle + Math.PI / 2;
+  const scaleX = 1 - hopOffset * 0.3;
+  const scaleY = 1 + hopOffset * 0.5;
+
+  ctx.save();
+  ctx.translate(px, py);
+  ctx.rotate(facingAngle);
+  ctx.scale(scaleX, scaleY);
+  ctx.translate(-px, -py);
+
+  // Player glow layers
+  for (let layer = 0; layer < 3; layer++) {
+    const r = PLAYER_SIZE + 6 + layer * 5;
+    const a = [0.25, 0.12, 0.05][layer];
+    ctx.fillStyle = `rgba(0,255,255,${a})`;
+    ctx.beginPath();
+    ctx.arc(px, py, r, 0, TAU);
+    ctx.fill();
+  }
+
+  drawShip(px, py, facingAngle, PLAYER_SIZE);
+  ctx.restore();
+}
+
+function drawShip(x, y, angle, size) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle - Math.PI/2);
+
+  // Ship body
+  ctx.fillStyle = '#e0f8ff';
+  ctx.strokeStyle = '#0ff';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(0, -size);
+  ctx.lineTo(size * 0.6, size * 0.7);
+  ctx.lineTo(0, size * 0.3);
+  ctx.lineTo(-size * 0.6, size * 0.7);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Engine glow
+  ctx.fillStyle = 'rgba(0,200,255,0.6)';
+  ctx.beginPath();
+  ctx.arc(0, size * 0.3, size * 0.25, 0, TAU);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+function drawHUD() {
+  // Score
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 22px system-ui, sans-serif';
+  ctx.fillText(Math.floor(score), 16, 36);
+
+  ctx.fillStyle = '#678';
+  ctx.font = '13px system-ui, sans-serif';
+  ctx.fillText('SCORE', 16, 54);
+
+  // Best
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#fa0';
+  ctx.font = 'bold 18px system-ui, sans-serif';
+  ctx.fillText('BEST ' + Math.floor(best), W - 16, 36);
+
+  // Beat chain
+  if (beatChain > 1) {
+    ctx.textAlign = 'center';
+    ctx.fillStyle = `hsl(${colorHue},100%,70%)`;
+    ctx.font = 'bold 16px system-ui, sans-serif';
+    ctx.fillText('x' + beatChain + ' BEAT CHAIN', CX(), 60);
+  }
+
+  // Elapsed
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#445';
+  ctx.font = '12px system-ui, sans-serif';
+  const t = Math.floor(elapsed);
+  ctx.fillText(Math.floor(t/60) + ':' + String(t%60).padStart(2,'0'), CX(), H - 60);
+}
+
+function drawGameOver() {
+  const cx = CX(), cy = CY();
+
+  // Dim overlay
+  ctx.fillStyle = 'rgba(4,4,15,0.82)';
+  ctx.fillRect(0, 0, W, H);
+
+  // Particles still render
+  for (const p of particles) {
+    if (p.life <= 0) continue;
+    const a = Math.max(0, p.life / p.maxLife);
+    ctx.globalAlpha = a * 0.9;
+    ctx.fillStyle = typeof p.hue === 'string' ? p.hue : `hsl(${p.hue},90%,65%)`;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size * a, 0, TAU);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // Update particles
+  for (const p of particles) {
+    p.x += p.vx * 0.016;
+    p.y += p.vy * 0.016;
+    p.vx *= 0.92;
+    p.vy *= 0.92;
+    p.life -= 0.016;
+  }
+
+  ctx.textAlign = 'center';
+
+  // GAME OVER
+  ctx.fillStyle = '#f55';
+  ctx.font = 'bold 38px system-ui, sans-serif';
+  ctx.fillText('GAME OVER', cx, cy - 135);
+
+  // Score
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 52px system-ui, sans-serif';
+  ctx.fillText(Math.floor(score), cx, cy - 70);
+
+  ctx.fillStyle = '#678';
+  ctx.font = '14px system-ui, sans-serif';
+  ctx.fillText('SCORE', cx, cy - 48);
+
+  // Best
+  if (score >= best) {
+    ctx.fillStyle = '#fa0';
+    ctx.font = 'bold 20px system-ui, sans-serif';
+    ctx.fillText('NEW BEST!', cx, cy - 18);
+  } else {
+    ctx.fillStyle = '#fa0';
+    ctx.font = '15px system-ui, sans-serif';
+    ctx.fillText('Best: ' + Math.floor(best), cx, cy - 18);
+  }
+
+  // Stats
+  const t = Math.floor(elapsed);
+  const timeStr = Math.floor(t/60) + ':' + String(t%60).padStart(2,'0');
+  ctx.fillStyle = '#8af';
+  ctx.font = '14px system-ui, sans-serif';
+  ctx.fillText('Time: ' + timeStr +
+    '  ·  Near-misses: ' + nearMissCount +
+    '  ·  Perfects: ' + perfectCount,
+    cx, cy + 18);
+
+  if (beatChain > 0 || perfectStreak > 0) {
+    ctx.fillStyle = `hsl(${colorHue},100%,70%)`;
+    ctx.font = '13px system-ui, sans-serif';
+    ctx.fillText('Best chain: ' + Math.max(beatChain, perfectStreak), cx, cy + 42);
+  }
+
+  // Tip
+  const tip = tips[Math.floor(Math.random() * tips.length)];
+  ctx.fillStyle = '#557';
+  ctx.font = 'italic 13px system-ui, sans-serif';
+  ctx.fillText(tip, cx, cy + 75);
+
+  // Tap to retry
+  const pulse = 0.7 + 0.3 * Math.sin(Date.now() / 400);
+  ctx.globalAlpha = pulse;
+  ctx.fillStyle = '#0ff';
+  ctx.font = 'bold 20px system-ui, sans-serif';
+  ctx.fillText('TAP TO RETRY', cx, cy + 130);
+  ctx.globalAlpha = 1;
+
+  // Share button area
+  const sbx = cx, sby = cy + 175;
+  ctx.fillStyle = 'rgba(0,200,100,0.15)';
+  roundRect(cx - 80, sby - 20, 160, 36, 8);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(0,200,100,0.6)';
+  ctx.lineWidth = 1.5;
+  roundRect(cx - 80, sby - 20, 160, 36, 8);
+  ctx.stroke();
+  ctx.fillStyle = '#0c8';
+  ctx.font = 'bold 15px system-ui, sans-serif';
+  ctx.fillText('Share Score', sbx, sby + 5);
+
+  // Share click handler (one-time setup per game-over)
+  canvas._shareBtn = { x: cx - 80, y: sby - 20, w: 160, h: 36 };
+}
+
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+// ─── Share logic ───────────────────────────────────────────────────────────
+canvas.addEventListener('pointerdown', (e) => {
+  if (state !== 'gameover') return;
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = W / rect.width;
+  const scaleY = H / rect.height;
+  const mx = (e.clientX - rect.left) * scaleX;
+  const my = (e.clientY - rect.top) * scaleY;
+  const sb = canvas._shareBtn;
+  if (sb && mx >= sb.x && mx <= sb.x + sb.w && my >= sb.y && my <= sb.y + sb.h) {
+    e.stopImmediatePropagation();
+    doShare();
+  }
+}, { passive: false, capture: true });
+
+function doShare() {
+  const txt = `I scored ${Math.floor(score)} in Star Swipe: Orbit Hop! Can you beat me? https://balinti.github.io/star-swipe/`;
+  if (navigator.share) {
+    navigator.share({ title: 'Star Swipe', text: txt })
+      .catch(() => copyText(txt));
+  } else {
+    copyText(txt);
+  }
+}
+
+function copyText(txt) {
+  if (navigator.clipboard) {
+    navigator.clipboard.writeText(txt).then(() => showToast('Copied to clipboard!'));
+  } else {
+    const ta = document.createElement('textarea');
+    ta.value = txt;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    showToast('Copied!');
+  }
+}
+
+let toastTimer = null;
+function showToast(msg) {
+  let t = document.getElementById('toast');
+  if (!t) {
+    t = document.createElement('div');
+    t.id = 'toast';
+    t.style.cssText = 'position:fixed;bottom:80px;left:50%;transform:translateX(-50%);background:rgba(0,200,100,0.9);color:#fff;padding:8px 20px;border-radius:20px;font:bold 14px system-ui;z-index:99;pointer-events:none;transition:opacity 0.3s';
+    document.body.appendChild(t);
+  }
+  t.textContent = msg;
+  t.style.opacity = '1';
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.style.opacity = '0'; }, 2000);
+}
+
+// ─── Easing ────────────────────────────────────────────────────────────────
+function easeInOut(t) {
+  return t < 0.5 ? 2*t*t : -1+(4-2*t)*t;
+}
+
+// ─── Boot ──────────────────────────────────────────────────────────────────
+stars = Array.from({length: 70}, makeStar);
+lastTime = performance.now();
+requestAnimationFrame(update);
+
+})();
+</script>
+</body>
+</html>
